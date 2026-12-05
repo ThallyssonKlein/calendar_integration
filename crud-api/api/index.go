@@ -161,12 +161,7 @@ func batchUpsertEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ids := make([]string, 0, len(events))
-	for _, e := range events {
-		ids = append(ids, e.GoogleID)
-	}
-
-	deleteResult, err := c.DeleteMany(ctx, bson.M{"id": bson.M{"$nin": ids}})
+	deletedCount, err := deleteMissingEvents(ctx, c, events)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -177,8 +172,46 @@ func batchUpsertEvents(w http.ResponseWriter, r *http.Request) {
 		"upsertedCount": upsertResult.UpsertedCount,
 		"modifiedCount": upsertResult.ModifiedCount,
 		"matchedCount":  upsertResult.MatchedCount,
-		"deletedCount":  deleteResult.DeletedCount,
+		"deletedCount":  deletedCount,
 	})
+}
+
+// deleteMissingEvents removes the stored events that are absent from the batch.
+// The delete filter holds only _id values read from the database, so no request
+// data reaches it.
+func deleteMissingEvents(ctx context.Context, c *mongo.Collection, events []Event) (int64, error) {
+	submitted := make(map[string]bool, len(events))
+	for _, e := range events {
+		submitted[e.GoogleID] = true
+	}
+
+	cursor, err := c.Find(ctx, bson.M{}, options.Find().SetProjection(bson.M{"id": 1}))
+	if err != nil {
+		return 0, err
+	}
+	var stored []struct {
+		DocumentID interface{} `bson:"_id"`
+		GoogleID   string      `bson:"id"`
+	}
+	if err := cursor.All(ctx, &stored); err != nil {
+		return 0, err
+	}
+
+	var stale []interface{}
+	for _, s := range stored {
+		if !submitted[s.GoogleID] {
+			stale = append(stale, s.DocumentID)
+		}
+	}
+	if len(stale) == 0 {
+		return 0, nil
+	}
+
+	result, err := c.DeleteMany(ctx, bson.M{"_id": bson.M{"$in": stale}})
+	if err != nil {
+		return 0, err
+	}
+	return result.DeletedCount, nil
 }
 
 var schema = map[string]interface{}{
