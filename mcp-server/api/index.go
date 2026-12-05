@@ -205,7 +205,18 @@ func handleToolCall(ctx context.Context, w http.ResponseWriter, req rpcRequest) 
 		return
 	}
 
-	events, err := searchEvents(ctx, startDate, endDate)
+	start, startErr := time.Parse(time.DateOnly, startDate)
+	end, endErr := time.Parse(time.DateOnly, endDate)
+	if startErr != nil || endErr != nil {
+		writeRPCError(w, req.ID, -32602, "start_date and end_date must be valid dates in YYYY-MM-DD format")
+		return
+	}
+	if end.Before(start) {
+		writeRPCError(w, req.ID, -32602, "end_date must not be before start_date")
+		return
+	}
+
+	events, err := searchEvents(ctx, start, end)
 	if err != nil {
 		writeRPCError(w, req.ID, -32603, fmt.Sprintf("internal error: %s", err.Error()))
 		return
@@ -219,7 +230,9 @@ func handleToolCall(ctx context.Context, w http.ResponseWriter, req rpcRequest) 
 	})
 }
 
-func searchEvents(ctx context.Context, startDate, endDate string) ([]Event, error) {
+// searchEvents takes parsed dates so that only canonical YYYY-MM-DD strings
+// reach the database query.
+func searchEvents(ctx context.Context, start, end time.Time) ([]Event, error) {
 	c, err := getCollection(ctx)
 	if err != nil {
 		return nil, err
@@ -227,6 +240,9 @@ func searchEvents(ctx context.Context, startDate, endDate string) ([]Event, erro
 
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
+
+	startDate := start.Format(time.DateOnly)
+	endDate := end.Format(time.DateOnly)
 
 	// Match events that start within the date range (handles both timed and all-day events)
 	filter := bson.M{

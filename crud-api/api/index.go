@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/joho/godotenv"
 	"go.mongodb.org/mongo-driver/bson"
@@ -56,6 +59,7 @@ type Event struct {
 const (
 	connectTimeout = 10 * time.Second
 	requestTimeout = 15 * time.Second
+	maxEventIDLen  = 1024
 )
 
 var (
@@ -108,6 +112,16 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 	authMiddleware(router).ServeHTTP(w, r)
 }
 
+// validEventID is deliberately permissive: Google Calendar IDs are iCalUIDs,
+// whose characters depend on the system that created the event.
+func validEventID(id string) bool {
+	return id != "" &&
+		len(id) <= maxEventIDLen &&
+		utf8.ValidString(id) &&
+		!strings.HasPrefix(id, "$") &&
+		strings.IndexFunc(id, unicode.IsControl) == -1
+}
+
 func batchUpsertEvents(w http.ResponseWriter, r *http.Request) {
 	var events []Event
 	if err := json.NewDecoder(r.Body).Decode(&events); err != nil {
@@ -127,8 +141,8 @@ func batchUpsertEvents(w http.ResponseWriter, r *http.Request) {
 
 	models := make([]mongo.WriteModel, 0, len(events))
 	for _, e := range events {
-		if e.GoogleID == "" {
-			writeError(w, http.StatusBadRequest, "each event must have an 'id' field")
+		if !validEventID(e.GoogleID) {
+			writeError(w, http.StatusBadRequest, "each event must have a valid 'id' field")
 			return
 		}
 		m := mongo.NewUpdateOneModel().
